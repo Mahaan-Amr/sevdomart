@@ -78,6 +78,10 @@ export const sellerFulfillmentTestMobiles = Array.from({ length: 4 }, (_, index)
   testMobile(178 + index),
 );
 
+export const sellerBulkPreparationTestMobiles = Array.from({ length: 8 }, (_, index) =>
+  testMobile(254 + index),
+);
+
 export const sellerRefundRecoveryTestMobiles = Array.from({ length: 4 }, (_, index) =>
   testMobile(182 + index),
 );
@@ -168,6 +172,7 @@ export const allE2eTestMobiles = [
   ...sellerRefundTestMobiles,
   ...sellerBuyerTestMobiles,
   ...sellerFulfillmentTestMobiles,
+  ...sellerBulkPreparationTestMobiles,
   ...sellerRefundRecoveryTestMobiles,
   ...sellerDisputeTestMobiles,
   ...sellerReportsTestMobiles,

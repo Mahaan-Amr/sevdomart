@@ -9,10 +9,18 @@ import {
   type FulfillmentStatus,
 } from "@sevo/contracts/fulfillment/v1";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { formatIrrAsToman } from "../../../../lib/format-money";
 import { isOverdueSellerPreparation } from "../../../../lib/seller-order-actionability";
+import {
+  BulkPreparationCheckbox,
+  BulkPreparationControls,
+  BulkPreparationFeedback,
+  freshOrdersTitle,
+  useBulkPreparation,
+} from "./seller-bulk-preparation";
+import bulkStyles from "./seller-bulk-preparation.module.css";
 import styles from "./seller-orders.module.css";
 
 type ListedOrder = {
@@ -29,17 +37,19 @@ export function SellerOrders({
 }) {
   const [orders, setOrders] = useState<ListedOrder[]>();
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (overdueOnly && overdueAfterHours === undefined) {
-      setFailed(true);
-      setOrders(undefined);
-      return;
-    }
-    void fetch("/api/seller/orders", { cache: "no-store" })
-      .then(async (response) => {
+  const refreshOrders = useCallback(
+    async (signal?: AbortSignal) => {
+      if (overdueOnly && overdueAfterHours === undefined) {
+        return false;
+      }
+      try {
+        const response = await fetch("/api/seller/orders", {
+          cache: "no-store",
+          signal,
+        });
         if (response.status === 401) {
           window.location.assign("/seller/login");
-          return;
+          return false;
         }
         const parsed = sellerActionableOrderListContract.safeParse(
           await response.json(),
@@ -52,7 +62,7 @@ export function SellerOrders({
             }
             const fulfillmentResponse = await fetch(
               `/api/seller/orders/${encodeURIComponent(order.orderId)}/fulfillment`,
-              { cache: "no-store" },
+              { cache: "no-store", signal },
             );
             // IDs come from the store-scoped actionable list. Here, 404 means the
             // fulfillment projection has not caught up with a newly paid order yet.
@@ -77,10 +87,23 @@ export function SellerOrders({
               : undefined;
           }),
         );
+        if (signal?.aborted) return false;
         setOrders(actionable.filter((order) => order !== undefined));
-      })
-      .catch(() => setFailed(true));
-  }, [overdueAfterHours, overdueOnly]);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [overdueAfterHours, overdueOnly],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshOrders(controller.signal).then((refreshed) => {
+      if (!controller.signal.aborted) setFailed(!refreshed);
+    });
+    return () => controller.abort();
+  }, [refreshOrders]);
+  const bulk = useBulkPreparation(refreshOrders);
   return (
     <main className={styles.page}>
       <section className={styles.panel} aria-labelledby="orders-title">
@@ -103,17 +126,32 @@ export function SellerOrders({
               : "فعلاً سفارشی برای اقدام ندارید."}
           </p>
         ) : null}
+        {!overdueOnly && <BulkPreparationFeedback bulk={bulk} />}
         {orderGroups.map(({ title, matches }) => {
           const group = orders?.filter(matches) ?? [];
           if (!group.length) return null;
+          const canBulkPrepare = !overdueOnly && title === freshOrdersTitle;
+          const selecting = canBulkPrepare && bulk.selected !== null;
           return (
             <section className={styles.group} key={title} aria-label={title}>
               <h2>
                 {title} <span>{group.length.toLocaleString("fa-IR")}</span>
               </h2>
+              {canBulkPrepare && <BulkPreparationControls bulk={bulk} />}
               <ul className={styles.orders}>
-                {group.map(({ order, fulfillmentStatus }) => (
-                  <li key={order.orderId}>
+                {group.map(({ order, fulfillmentStatus }, index) => (
+                  <li
+                    key={order.orderId}
+                    className={selecting ? bulkStyles.selectableRow : undefined}
+                  >
+                    {selecting && (
+                      <BulkPreparationCheckbox
+                        bulk={bulk}
+                        id={order.orderId}
+                        label={itemSummary(order)}
+                        first={index === 0}
+                      />
+                    )}
                     <Link
                       className={styles.orderLink}
                       aria-label={`${order.status === "PAID" ? "انجام سفارش" : "دیدن وضعیت بازپرداخت"}، ${itemSummary(order)}، ${order.orderId}`}
@@ -185,7 +223,7 @@ function itemSummary(order: SellerActionableOrder) {
 const orderGroups: Array<{ title: string; matches: (entry: ListedOrder) => boolean }> =
   [
     {
-      title: "نیازمند اقدام",
+      title: freshOrdersTitle,
       matches: ({ order, fulfillmentStatus }) =>
         order.status === "PAID" && fulfillmentStatus === "ACTION_REQUIRED",
     },
