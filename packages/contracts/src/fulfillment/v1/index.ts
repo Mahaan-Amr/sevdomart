@@ -39,6 +39,38 @@ export const advanceFulfillmentInputContract = z.discriminatedUnion("targetStatu
   z.object({ targetStatus: z.literal("DELIVERED") }).strict(),
 ]);
 
+export const bulkStartPreparationLimit = 100;
+
+export const bulkStartPreparationInputContract = z
+  .object({
+    orderIds: z
+      .array(orderIdContract)
+      .min(1)
+      .max(bulkStartPreparationLimit)
+      .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length)
+      .describe("Distinct order identifiers in the requested result order"),
+  })
+  .strict();
+
+const bulkPreparationOutcomeContract = z.enum([
+  "PREPARING",
+  "UNAVAILABLE",
+  "RETRYABLE",
+]);
+
+export const bulkStartPreparationResultContract = z
+  .object({
+    results: z
+      .array(
+        z
+          .object({ orderId: orderIdContract, outcome: bulkPreparationOutcomeContract })
+          .strict(),
+      )
+      .min(1)
+      .max(bulkStartPreparationLimit),
+  })
+  .strict();
+
 export const fulfillmentTimelineEntryContract = z
   .object({
     status: fulfillmentStatusContract,
@@ -119,6 +151,11 @@ export const fulfillmentV1Operations = {
     method: "post",
     path: "/v1/seller/orders/{orderId}/fulfillment/advance",
   },
+  bulkStartPreparation: {
+    operationId: "bulkStartPreparation",
+    method: "post",
+    path: "/v1/seller/orders/fulfillment/start-preparation",
+  },
   readSellerFulfillment: {
     operationId: "readSellerFulfillment",
     method: "get",
@@ -134,6 +171,8 @@ export const fulfillmentV1Operations = {
 export const fulfillmentV1Schemas = {
   FulfillmentIdempotencyKey: fulfillmentIdempotencyKeyContract,
   AdvanceFulfillmentInput: advanceFulfillmentInputContract,
+  BulkStartPreparationInput: bulkStartPreparationInputContract,
+  BulkStartPreparationResult: bulkStartPreparationResultContract,
   FulfillmentShipping: fulfillmentShippingContract,
   FulfillmentTimelineEntry: fulfillmentTimelineEntryContract,
   FulfillmentTimeline: fulfillmentTimelineContract,
@@ -152,6 +191,14 @@ export const fulfillmentV1Examples = {
   AdvanceFulfillmentInput: {
     targetStatus: "SHIPPED",
     shipping: { method: "پست پیشتاز", trackingCode: "1234567890" },
+  },
+  BulkStartPreparationInput: {
+    orderIds: ["47a3f408-858c-45d7-a0bd-ab84a28718ef"],
+  },
+  BulkStartPreparationResult: {
+    results: [
+      { orderId: "47a3f408-858c-45d7-a0bd-ab84a28718ef", outcome: "PREPARING" },
+    ],
   },
   FulfillmentTimeline: {
     orderId: "47a3f408-858c-45d7-a0bd-ab84a28718ef",
@@ -181,6 +228,9 @@ export const fulfillmentV1Examples = {
 export type FulfillmentStatus = z.infer<typeof fulfillmentStatusContract>;
 export type FulfillmentShipping = z.infer<typeof fulfillmentShippingContract>;
 export type AdvanceFulfillmentInput = z.infer<typeof advanceFulfillmentInputContract>;
+export type BulkStartPreparationResult = z.infer<
+  typeof bulkStartPreparationResultContract
+>;
 export type FulfillmentTimeline = z.infer<typeof fulfillmentTimelineContract>;
 export type FulfillmentTimelineEntry = z.infer<typeof fulfillmentTimelineEntryContract>;
 export type FulfillmentOrderSnapshotInput = z.infer<

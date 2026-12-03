@@ -30,20 +30,20 @@ const idempotencyRetryHeader = {
   },
 };
 
+const idempotencyKeyHeader = {
+  name: "Idempotency-Key",
+  schema: "FulfillmentIdempotencyKey",
+  example: fulfillmentV1Examples.FulfillmentIdempotencyKey,
+  required: true,
+} as const;
+
 const operations = [
   {
     ...fulfillmentV1Operations.advanceFulfillment,
     tag: "fulfillment",
     auth: "identity-session",
     pathParameter: orderPath,
-    headerParameters: [
-      {
-        name: "Idempotency-Key",
-        schema: "FulfillmentIdempotencyKey",
-        example: fulfillmentV1Examples.FulfillmentIdempotencyKey,
-        required: true,
-      },
-    ],
+    headerParameters: [idempotencyKeyHeader],
     request: {
       schema: "AdvanceFulfillmentInput",
       example: fulfillmentV1Examples.AdvanceFulfillmentInput,
@@ -54,6 +54,25 @@ const operations = [
       { status: 409, schema: "FulfillmentError", headers: idempotencyRetryHeader },
       { status: 422, schema: "FulfillmentError" },
       { status: 428, schema: "FulfillmentError" },
+    ],
+  },
+  {
+    ...fulfillmentV1Operations.bulkStartPreparation,
+    tag: "fulfillment",
+    auth: "identity-session",
+    headerParameters: [idempotencyKeyHeader],
+    request: {
+      schema: "BulkStartPreparationInput",
+      example: fulfillmentV1Examples.BulkStartPreparationInput,
+    },
+    responses: [
+      { status: 200, schema: "BulkStartPreparationResult" },
+      { status: 401, schema: "UnauthorizedError" },
+      { status: 403, schema: "FulfillmentError" },
+      { status: 409, schema: "FulfillmentError" },
+      { status: 422, schema: "FulfillmentError" },
+      { status: 428, schema: "FulfillmentError" },
+      { status: 500, schema: "InternalServerError" },
     ],
   },
   ...[
@@ -76,7 +95,7 @@ export const contribute_fulfillment_openApi: OpenApiContributor = (document) =>
     operations,
     {
       descriptions: {
-        200: "The current fulfillment state and shared audit timeline",
+        200: "The current timeline or the preparation outcome for each selected order",
         401: "Identity session is missing or invalid",
         403: "The seller cannot fulfill this order",
         404: "The order fulfillment is unavailable in this identity context",
