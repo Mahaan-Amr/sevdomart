@@ -19,6 +19,7 @@ import {
 
 import {
   FulfillmentFault,
+  type AdvanceFulfillmentCommand,
   type FulfillmentOrderAccess,
   type FulfillmentRepository,
   type FulfillmentRequest,
@@ -57,6 +58,7 @@ export class FulfillmentService {
       sellerOrder,
       parsedInput.data,
       parsedKey.data,
+      "ADVANCE",
     );
   }
 
@@ -101,6 +103,7 @@ export class FulfillmentService {
         sellerOrder,
         { targetStatus: "PREPARING" },
         idempotencyKey,
+        "BULK_START_PREPARATION",
       );
       return "PREPARING";
     } catch (error) {
@@ -120,14 +123,16 @@ export class FulfillmentService {
     { orderId, actorId, storeId }: SellerStore & { orderId: OrderId },
     input: AdvanceFulfillmentInput,
     idempotencyKey: string,
+    operation: AdvanceFulfillmentCommand["operation"],
   ) {
-    const requestHash = hash(input);
-    const replay = await this.repository.replayAdvance({
+    const replayKey = {
+      operation,
       orderId,
       actorId,
       idempotencyKey,
-      requestHash,
-    });
+      requestHash: hash(input),
+    };
+    const replay = await this.repository.replayAdvance(replayKey);
     if (replay) return replay;
     const current = await this.repository.read(orderId);
     if (!current) throw new FulfillmentFault("FULFILLMENT_NOT_FOUND");
@@ -135,14 +140,11 @@ export class FulfillmentService {
       throw new FulfillmentFault("INVALID_TRANSITION");
     }
     return this.repository.advance({
-      orderId,
-      actorId,
+      ...replayKey,
       storeId,
       correlationId: request.correlationId,
       causationId: request.correlationId,
       occurredAt: this.now(),
-      idempotencyKey,
-      requestHash,
       expectedStatus: current.status,
       input,
     });

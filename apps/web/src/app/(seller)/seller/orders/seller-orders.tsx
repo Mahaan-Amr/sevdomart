@@ -17,7 +17,6 @@ import {
   BulkPreparationCheckbox,
   BulkPreparationControls,
   BulkPreparationFeedback,
-  freshOrdersTitle,
   useBulkPreparation,
 } from "./seller-bulk-preparation";
 import bulkStyles from "./seller-bulk-preparation.module.css";
@@ -127,13 +126,13 @@ export function SellerOrders({
           </p>
         ) : null}
         {!overdueOnly && <BulkPreparationFeedback bulk={bulk} />}
-        {orderGroups.map(({ title, matches }) => {
+        {orderGroups.map(({ id, title, matches }) => {
           const group = orders?.filter(matches) ?? [];
           if (!group.length) return null;
-          const canBulkPrepare = !overdueOnly && title === freshOrdersTitle;
+          const canBulkPrepare = !overdueOnly && id === "ACTION_REQUIRED";
           const selecting = canBulkPrepare && bulk.selected !== null;
           return (
-            <section className={styles.group} key={title} aria-label={title}>
+            <section className={styles.group} key={id} aria-label={title}>
               <h2>
                 {title} <span>{group.length.toLocaleString("fa-IR")}</span>
               </h2>
@@ -220,34 +219,42 @@ function itemSummary(order: SellerActionableOrder) {
   );
 }
 
-const orderGroups: Array<{ title: string; matches: (entry: ListedOrder) => boolean }> =
-  [
-    {
-      title: freshOrdersTitle,
-      matches: ({ order, fulfillmentStatus }) =>
-        order.status === "PAID" && fulfillmentStatus === "ACTION_REQUIRED",
-    },
-    {
-      title: "در حال آماده‌سازی",
-      matches: ({ order, fulfillmentStatus }) =>
-        order.status === "PAID" && fulfillmentStatus === "PREPARING",
-    },
-    {
-      title: "ارسال‌شده",
-      matches: ({ order, fulfillmentStatus }) =>
-        order.status === "PAID" && fulfillmentStatus === "SHIPPED",
-    },
-    {
-      title: "در انتظار بازپرداخت",
-      matches: ({ order }) => order.status === "CANCELLATION_PENDING_REFUND",
-    },
-    {
-      title: "در حال بررسی وضعیت",
-      matches: ({ order, fulfillmentStatus }) =>
-        order.status === "PAID" &&
-        !["ACTION_REQUIRED", "PREPARING", "SHIPPED"].includes(fulfillmentStatus ?? ""),
-    },
-  ];
+const orderGroups: Array<{
+  id: FulfillmentStatus | "PENDING_PROJECTION";
+  title: string;
+  matches: (entry: ListedOrder) => boolean;
+}> = [
+  {
+    id: "ACTION_REQUIRED",
+    title: "آماده‌سازی را شروع کنید",
+    matches: ({ order, fulfillmentStatus }) =>
+      order.status === "PAID" && fulfillmentStatus === "ACTION_REQUIRED",
+  },
+  {
+    id: "PREPARING",
+    title: "در حال آماده‌سازی",
+    matches: ({ order, fulfillmentStatus }) =>
+      order.status === "PAID" && fulfillmentStatus === "PREPARING",
+  },
+  {
+    id: "SHIPPED",
+    title: "ارسال‌شده",
+    matches: ({ order, fulfillmentStatus }) =>
+      order.status === "PAID" && fulfillmentStatus === "SHIPPED",
+  },
+  {
+    id: "CANCELLATION_PENDING_REFUND",
+    title: "در انتظار بازپرداخت",
+    matches: ({ order }) => order.status === "CANCELLATION_PENDING_REFUND",
+  },
+  {
+    id: "PENDING_PROJECTION",
+    title: "در حال بررسی وضعیت",
+    matches: ({ order, fulfillmentStatus }) =>
+      order.status === "PAID" &&
+      !["ACTION_REQUIRED", "PREPARING", "SHIPPED"].includes(fulfillmentStatus ?? ""),
+  },
+];
 
 function statusLabel(status?: FulfillmentStatus) {
   switch (status) {
