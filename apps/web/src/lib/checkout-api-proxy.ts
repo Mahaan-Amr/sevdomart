@@ -58,6 +58,10 @@ export function proxySellerOrdersRequest(
     basePath: "/v1/seller/orders",
     isAllowed: (parts) =>
       parts.length === 0 ||
+      (request.method === "POST" &&
+        parts.length === 2 &&
+        parts[0] === "fulfillment" &&
+        parts[1] === "start-preparation") ||
       (parts.length === 2 &&
         ["direct-refund", "fulfillment"].includes(parts[1] ?? "")) ||
       (parts.length === 3 && parts[1] === "fulfillment" && parts[2] === "advance"),

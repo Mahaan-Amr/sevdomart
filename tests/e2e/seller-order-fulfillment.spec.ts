@@ -223,17 +223,19 @@ test("seller advances the nearest fulfillment step and recovers from a conflict"
     ).toHaveAttribute("href", `/seller/orders/${refundOrderId}/refund`);
     listMode = "ready";
     await page.reload();
-    await expect(page.getByRole("region", { name: "نیازمند اقدام" })).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "آماده‌سازی را شروع کنید" }),
+    ).toBeVisible();
     await expect(page.getByRole("region", { name: "در حال آماده‌سازی" })).toBeVisible();
     await expect(page.getByRole("region", { name: "ارسال‌شده" })).toBeVisible();
     await expect(
       page
-        .getByRole("region", { name: "نیازمند اقدام" })
+        .getByRole("region", { name: "آماده‌سازی را شروع کنید" })
         .getByText("ماگ سرامیکی، بشقاب"),
     ).toBeVisible();
     await expect(page.getByText(deniedOrderId)).toHaveCount(0);
     await expect(page.getByText("نیازمند شروع آماده‌سازی")).toBeVisible();
-    const firstOrder = page.getByRole("region", { name: "نیازمند اقدام" });
+    const firstOrder = page.getByRole("region", { name: "آماده‌سازی را شروع کنید" });
     await expect(firstOrder.getByText("۲ کالا")).toBeVisible();
     await expect(firstOrder.getByText("ثبت سفارش:", { exact: false })).toBeVisible();
     await firstOrder.getByText("شناسه سفارش", { exact: true }).click();
