@@ -12,6 +12,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createApiApp } from "../../apps/api/src/create-app";
 import { PostgresFulfillmentRepository } from "../../apps/api/src/modules/fulfillment/composition";
+import { createFulfillmentTransactionContext } from "../../apps/api/src/modules/fulfillment/public";
 import {
   projectActionableOrder,
   readFulfillmentOperationalBacklog,
@@ -20,6 +21,7 @@ import { apiTestEnvironment } from "../helpers/api-test-environment";
 
 const sql = postgres(apiTestEnvironment.DATABASE_URL, { max: 2 });
 const repository = new PostgresFulfillmentRepository(apiTestEnvironment.DATABASE_URL);
+const bulkPreparationUrl = "/v1/seller/orders/fulfillment/start-preparation";
 const orderId = orderIdContract.parse("47000000-0000-4000-8000-000000000134");
 const actorId = identityIdContract.parse("57000000-0000-4000-8000-000000000134");
 const storeId = storeIdContract.parse("77000000-0000-4000-8000-000000000134");
@@ -50,6 +52,11 @@ describe("fulfillment producer persistence", () => {
           url: `/v1/seller/orders/${orderId}/fulfillment/advance`,
           payload: { targetStatus: "PREPARING" },
         },
+        {
+          method: "POST",
+          url: bulkPreparationUrl,
+          payload: { orderIds: [orderId] },
+        },
       ]) {
         const response = await server.inject(request);
         expect(response.statusCode).toBe(401);
@@ -60,7 +67,7 @@ describe("fulfillment producer persistence", () => {
     }
   });
 
-  it("advances a paid seller order and gives its buyer the same no-store timeline", async () => {
+  it("advances paid seller orders individually and in bulk with shared no-store timelines", async () => {
     const app = await createApiApp(apiTestEnvironment);
     const server = app.getHttpAdapter().getInstance();
     const fixtureIds = {
@@ -223,6 +230,7 @@ describe("fulfillment producer persistence", () => {
         headers: { cookie },
       });
       expect(buyerAfterShipment.json()).toEqual(shipped.json());
+      await verifyBulkPreparation(server, cookie, buyerAndSellerId, storeId);
     } finally {
       await cleanupPaidOrder(fixtureIds);
       if (storeId) {
@@ -381,13 +389,144 @@ describe("fulfillment producer persistence", () => {
   });
 });
 
-function actionableEvent() {
+async function verifyBulkPreparation(
+  server: ReturnType<
+    ReturnType<
+      Awaited<ReturnType<typeof createApiApp>>["getHttpAdapter"]
+    >["getInstance"]
+  >,
+  cookie: string,
+  identityId: string,
+  storeId: string,
+) {
+  const fixtures = Array.from({ length: 6 }, () => ({
+    cartId: randomUUID(),
+    checkoutId: randomUUID(),
+    orderId: randomUUID(),
+  }));
+  const [first, second, raced, cancelling, foreign, unpaid] = fixtures;
+  const missing = randomUUID();
+  try {
+    for (const fixture of fixtures) {
+      await createPaidOrder({
+        ...fixture,
+        identityId,
+        storeId: fixture === foreign ? randomUUID() : storeId,
+      });
+      if (fixture !== unpaid) {
+        await sql.begin((transaction) =>
+          projectActionableOrder(actionableEvent(fixture.orderId), transaction),
+        );
+      }
+    }
+    await sql`
+      update order_orders set status = 'PENDING_PAYMENT', paid_at = null
+      where id = ${unpaid.orderId}
+    `;
+    await sql.begin(async (transaction) => {
+      await repository.beginCancellation(
+        createFulfillmentTransactionContext(transaction),
+        {
+          orderId: orderIdContract.parse(cancelling.orderId),
+          actorId: identityIdContract.parse(identityId),
+          storeId: storeIdContract.parse(storeId),
+          correlationId: randomUUID(),
+          causationId: randomUUID(),
+          occurredAt: new Date(),
+        },
+      );
+      await transaction`
+        update order_orders set status = 'CANCELLATION_PENDING_REFUND'
+        where id = ${cancelling.orderId}
+      `;
+    });
+
+    const payload = {
+      orderIds: [
+        first.orderId,
+        cancelling.orderId,
+        second.orderId,
+        foreign.orderId,
+        raced.orderId,
+        missing,
+        unpaid.orderId,
+      ],
+    };
+    const batch = {
+      method: "POST",
+      url: bulkPreparationUrl,
+      headers: { cookie, "idempotency-key": randomUUID() },
+      payload,
+    } as const;
+    const noKey = await server.inject({ ...batch, headers: { cookie } });
+    expect(noKey.statusCode).toBe(428);
+
+    const [bulk, single] = await Promise.all([
+      server.inject(batch),
+      server.inject({
+        method: "POST",
+        url: `/v1/seller/orders/${raced.orderId}/fulfillment/advance`,
+        headers: { cookie, "idempotency-key": randomUUID() },
+        payload: { targetStatus: "PREPARING" },
+      }),
+    ]);
+    expect([200, 422]).toContain(single.statusCode);
+    if (single.statusCode === 422)
+      expect(single.json().code).toBe("INVALID_TRANSITION");
+    const expected = {
+      results: [
+        { orderId: first.orderId, outcome: "PREPARING" },
+        { orderId: cancelling.orderId, outcome: "UNAVAILABLE" },
+        { orderId: second.orderId, outcome: "PREPARING" },
+        { orderId: foreign.orderId, outcome: "UNAVAILABLE" },
+        { orderId: raced.orderId, outcome: "PREPARING" },
+        { orderId: missing, outcome: "UNAVAILABLE" },
+        { orderId: unpaid.orderId, outcome: "UNAVAILABLE" },
+      ],
+    };
+    expect(bulk.statusCode).toBe(200);
+    expect(bulk.headers["cache-control"]).toBe("no-store");
+    expect(bulk.json()).toEqual(expected);
+    const replay = await server.inject(batch);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual(expected);
+    for (const fixture of [first, second, raced, cancelling]) {
+      const read = await server.inject({
+        method: "GET",
+        url: `/v1/seller/orders/${fixture.orderId}/fulfillment`,
+        headers: { cookie },
+      });
+      expect(read.statusCode).toBe(200);
+      expect(
+        read.json().timeline.map(({ status }: { status: string }) => status),
+      ).toEqual([
+        "ACTION_REQUIRED",
+        fixture === cancelling ? "CANCELLATION_PENDING_REFUND" : "PREPARING",
+      ]);
+    }
+    const events = await sql<Array<{ aggregateId: string }>>`
+      select aggregate_id as "aggregateId" from platform_outbox_events
+      where event_type = 'FulfillmentAdvanced.v1'
+        and aggregate_id in ${sql(fixtures.map((fixture) => fixture.orderId))}
+    `;
+    expect(events.map((event) => event.aggregateId).sort()).toEqual(
+      [first.orderId, second.orderId, raced.orderId, cancelling.orderId].sort(),
+    );
+  } finally {
+    for (const fixture of fixtures) await cleanupPaidOrder(fixture);
+  }
+}
+
+function actionableEvent(actionableOrderId: string = orderId) {
   const correlationId = "67000000-0000-4000-8000-000000000134";
   return orderBecameActionableV1Contract.parse({
     version: 1,
-    eventId: "77000000-0000-4000-8000-000000000134",
+    eventId:
+      actionableOrderId === orderId
+        ? "77000000-0000-4000-8000-000000000134"
+        : randomUUID(),
     eventType: "OrderBecameActionable.v1",
-    aggregateId: orderId,
+    aggregateId: actionableOrderId,
     aggregateVersion: 2,
     occurredAt: "2026-08-30T09:00:00.000Z",
     correlationId,
