@@ -399,12 +399,12 @@ async function verifyBulkPreparation(
   identityId: string,
   storeId: string,
 ) {
-  const fixtures = Array.from({ length: 6 }, () => ({
+  const fixtures = Array.from({ length: 7 }, () => ({
     cartId: randomUUID(),
     checkoutId: randomUUID(),
     orderId: randomUUID(),
   }));
-  const [first, second, raced, cancelling, foreign, unpaid] = fixtures;
+  const [first, second, raced, cancelling, foreign, unpaid, shipped] = fixtures;
   const missing = randomUUID();
   try {
     for (const fixture of fixtures) {
@@ -423,7 +423,79 @@ async function verifyBulkPreparation(
       update order_orders set status = 'PENDING_PAYMENT', paid_at = null
       where id = ${unpaid.orderId}
     `;
-    await sql.begin(async (transaction) => {
+    const bulkKey = randomUUID();
+    const singleShipping = {
+      method: "POST",
+      url: `/v1/seller/orders/${shipped.orderId}/fulfillment/advance`,
+      headers: {
+        cookie,
+        "idempotency-key": `bulk-preparation:${createHash("sha256")
+          .update(JSON.stringify(bulkKey))
+          .digest("hex")}`,
+      },
+      payload: { targetStatus: "SHIPPED", shipping: { method: "پست" } },
+    } as const;
+    expect(
+      (
+        await server.inject({
+          ...singleShipping,
+          headers: { cookie, "idempotency-key": randomUUID() },
+          payload: { targetStatus: "PREPARING" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const shippedResult = await server.inject(singleShipping);
+    expect(shippedResult.statusCode).toBe(200);
+
+    const payload = {
+      orderIds: [
+        shipped.orderId,
+        first.orderId,
+        cancelling.orderId,
+        second.orderId,
+        foreign.orderId,
+        raced.orderId,
+        missing,
+        unpaid.orderId,
+      ],
+    };
+    const batch = {
+      method: "POST",
+      url: bulkPreparationUrl,
+      headers: { cookie, "idempotency-key": bulkKey },
+      payload,
+    } as const;
+    const noKey = await server.inject({ ...batch, headers: { cookie } });
+    expect(noKey.statusCode).toBe(428);
+
+    const { responses } = await sql.begin(async (transaction) => {
+      // Hold the refund repository's order lock until bulk preparation reaches it.
+      await transaction`
+        select pg_advisory_xact_lock(
+          hashtextextended(${`fulfillment:${cancelling.orderId}`}, 0)
+        )
+      `;
+      const responses = Promise.all([
+        server.inject(batch),
+        server.inject({
+          method: "POST",
+          url: `/v1/seller/orders/${raced.orderId}/fulfillment/advance`,
+          headers: { cookie, "idempotency-key": randomUUID() },
+          payload: { targetStatus: "PREPARING" },
+        }),
+      ]);
+      await expect
+        .poll(async () => {
+          const [lock] = await transaction<Array<{ waiting: boolean }>>`
+            select exists (
+              select 1 from pg_locks
+              where locktype = 'advisory' and not granted
+                and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as waiting
+          `;
+          return lock.waiting;
+        })
+        .toBe(true);
       await repository.beginCancellation(
         createFulfillmentTransactionContext(transaction),
         {
@@ -439,42 +511,15 @@ async function verifyBulkPreparation(
         update order_orders set status = 'CANCELLATION_PENDING_REFUND'
         where id = ${cancelling.orderId}
       `;
+      return { responses };
     });
-
-    const payload = {
-      orderIds: [
-        first.orderId,
-        cancelling.orderId,
-        second.orderId,
-        foreign.orderId,
-        raced.orderId,
-        missing,
-        unpaid.orderId,
-      ],
-    };
-    const batch = {
-      method: "POST",
-      url: bulkPreparationUrl,
-      headers: { cookie, "idempotency-key": randomUUID() },
-      payload,
-    } as const;
-    const noKey = await server.inject({ ...batch, headers: { cookie } });
-    expect(noKey.statusCode).toBe(428);
-
-    const [bulk, single] = await Promise.all([
-      server.inject(batch),
-      server.inject({
-        method: "POST",
-        url: `/v1/seller/orders/${raced.orderId}/fulfillment/advance`,
-        headers: { cookie, "idempotency-key": randomUUID() },
-        payload: { targetStatus: "PREPARING" },
-      }),
-    ]);
+    const [bulk, single] = await responses;
     expect([200, 422]).toContain(single.statusCode);
     if (single.statusCode === 422)
       expect(single.json().code).toBe("INVALID_TRANSITION");
     const expected = {
       results: [
+        { orderId: shipped.orderId, outcome: "UNAVAILABLE" },
         { orderId: first.orderId, outcome: "PREPARING" },
         { orderId: cancelling.orderId, outcome: "UNAVAILABLE" },
         { orderId: second.orderId, outcome: "PREPARING" },
@@ -490,6 +535,9 @@ async function verifyBulkPreparation(
     const replay = await server.inject(batch);
     expect(replay.statusCode).toBe(200);
     expect(replay.json()).toEqual(expected);
+    const shippingReplay = await server.inject(singleShipping);
+    expect(shippingReplay.statusCode).toBe(200);
+    expect(shippingReplay.json()).toEqual(shippedResult.json());
     for (const fixture of [first, second, raced, cancelling]) {
       const read = await server.inject({
         method: "GET",
@@ -510,7 +558,14 @@ async function verifyBulkPreparation(
         and aggregate_id in ${sql(fixtures.map((fixture) => fixture.orderId))}
     `;
     expect(events.map((event) => event.aggregateId).sort()).toEqual(
-      [first.orderId, second.orderId, raced.orderId, cancelling.orderId].sort(),
+      [
+        first.orderId,
+        second.orderId,
+        raced.orderId,
+        cancelling.orderId,
+        shipped.orderId,
+        shipped.orderId,
+      ].sort(),
     );
   } finally {
     for (const fixture of fixtures) await cleanupPaidOrder(fixture);
@@ -546,6 +601,7 @@ function command(
       ? { targetStatus, shipping: shipping! }
       : { targetStatus };
   return {
+    operation: "ADVANCE",
     orderId,
     actorId,
     storeId,

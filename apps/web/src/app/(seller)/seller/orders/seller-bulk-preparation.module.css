@@ -50,10 +50,24 @@
 }
 
 .primary:disabled,
-.quiet:disabled,
+.quiet:disabled {
+  border-color: var(--color-divider);
+  background: var(--color-background);
+  color: var(--color-muted);
+  cursor: default;
+}
+
 .checkbox:disabled {
   cursor: default;
-  opacity: 0.6;
+}
+
+.checkbox:disabled::before {
+  background: var(--color-divider);
+  border-color: var(--color-muted);
+}
+
+.checkbox:checked:disabled::after {
+  border-color: var(--color-text);
 }
 
 .selectableRow {

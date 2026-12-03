@@ -48,6 +48,7 @@ export interface FulfillmentOrderAccess {
 }
 
 export type AdvanceFulfillmentCommand = Readonly<{
+  operation: "ADVANCE" | "BULK_START_PREPARATION";
   orderId: OrderId;
   actorId: IdentityId;
   storeId: StoreId;
@@ -71,12 +72,12 @@ export interface FulfillmentRepository {
       }>
     | undefined
   >;
-  replayAdvance(command: {
-    orderId: OrderId;
-    actorId: IdentityId;
-    idempotencyKey: string;
-    requestHash: string;
-  }): Promise<FulfillmentTimeline | undefined>;
+  replayAdvance(
+    command: Pick<
+      AdvanceFulfillmentCommand,
+      "operation" | "orderId" | "actorId" | "idempotencyKey" | "requestHash"
+    >,
+  ): Promise<FulfillmentTimeline | undefined>;
   advance(command: AdvanceFulfillmentCommand): Promise<FulfillmentTimeline>;
   beginCancellation(
     transaction: FulfillmentTransactionContext,

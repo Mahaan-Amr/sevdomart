@@ -162,15 +162,24 @@ test("seller recovers an interrupted bulk request and sees each order's current 
     await assertMinimumContrast(submit);
     await submit.click();
     await expect(submit).toBeDisabled();
+    await expect(submit).toHaveCSS("opacity", "1");
+    await assertMinimumContrast(submit);
     await expect.poll(() => requests.length).toBe(1);
     releaseFirst();
     await expect(
       page.getByRole("alert").filter({ hasText: "نتیجهٔ ثبت مشخص نیست" }),
     ).toBeFocused();
     await page.getByRole("button", { name: "بررسی نتیجه و تلاش دوباره" }).click();
-    await expect(
-      page.getByRole("status").filter({ hasText: "آماده‌سازی ۲ سفارش شروع شد" }),
-    ).toContainText("۲ سفارش نیاز به رسیدگی دارد");
+    const mixedResult = page
+      .getByRole("status")
+      .filter({ hasText: "آماده‌سازی ۲ سفارش شروع شد" });
+    await expect(mixedResult).toContainText("۲ سفارش نیاز به رسیدگی دارد");
+    await expect(mixedResult).toContainText(
+      "وضعیت تازهٔ سفارش‌ها را در فهرست بررسی کنید.",
+    );
+    await expect(mixedResult).toContainText(
+      "سفارش‌های قابل اقدام را می‌توانید دوباره انتخاب کنید.",
+    );
     expect(requests[0]?.key).toBeTruthy();
     expect(requests[1]).toEqual(requests[0]);
     expect(requests[1]?.ids).toEqual([first, second, cancelled, retryable]);

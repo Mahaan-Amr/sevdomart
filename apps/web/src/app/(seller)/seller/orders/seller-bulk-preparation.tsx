@@ -9,8 +9,6 @@ import { useEffect, useRef, useState } from "react";
 
 import styles from "./seller-bulk-preparation.module.css";
 
-export const freshOrdersTitle = "آماده‌سازی را شروع کنید";
-
 type BulkRequest = { orderIds: string[]; key: string };
 type Outcome =
   | { kind: "unknown"; request: BulkRequest }
@@ -189,6 +187,9 @@ export function BulkPreparationFeedback({ bulk }: { bulk: BulkPreparation }) {
     ({ outcome }) => outcome === "PREPARING",
   ).length;
   const needsAttention = outcome.result.results.length - succeeded;
+  const unavailable = outcome.result.results.some(
+    ({ outcome }) => outcome === "UNAVAILABLE",
+  );
   const retryable = outcome.result.results.some(
     ({ outcome }) => outcome === "RETRYABLE",
   );
@@ -199,6 +200,7 @@ export function BulkPreparationFeedback({ bulk }: { bulk: BulkPreparation }) {
         آماده‌سازی {succeeded.toLocaleString("fa-IR")} سفارش شروع شد.
         {needsAttention > 0 &&
           " " + needsAttention.toLocaleString("fa-IR") + " سفارش نیاز به رسیدگی دارد."}
+        {unavailable && " وضعیت تازهٔ سفارش‌ها را در فهرست بررسی کنید."}
         {retryable && " سفارش‌های قابل اقدام را می‌توانید دوباره انتخاب کنید."}
       </p>
       {refreshFailed && (
