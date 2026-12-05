@@ -1,5 +1,7 @@
 import {
   advanceFulfillmentInputContract,
+  bulkStartPreparationInputContract,
+  bulkStartPreparationResultContract,
   fulfillmentAdvancedV1Contract,
   fulfillmentOrderSnapshotContract,
   fulfillmentOrderSnapshotInputContract,
@@ -12,12 +14,17 @@ const orderId = "47a3f408-858c-45d7-a0bd-ab84a28718ef";
 const actorId = "57a3f408-858c-45d7-a0bd-ab84a28718ef";
 
 describe("fulfillment v1 contract", () => {
-  it("publishes seller advance and shared timeline operations", () => {
+  it("publishes seller advance, bulk preparation and shared timeline operations", () => {
     expect(fulfillmentV1Operations).toEqual({
       advanceFulfillment: {
         operationId: "advanceFulfillment",
         method: "post",
         path: "/v1/seller/orders/{orderId}/fulfillment/advance",
+      },
+      bulkStartPreparation: {
+        operationId: "bulkStartPreparation",
+        method: "post",
+        path: "/v1/seller/orders/fulfillment/start-preparation",
       },
       readSellerFulfillment: {
         operationId: "readSellerFulfillment",
@@ -30,6 +37,47 @@ describe("fulfillment v1 contract", () => {
         path: "/v1/orders/{orderId}/fulfillment",
       },
     });
+  });
+
+  it("bounds and validates bulk selection and exposes only per-order outcomes", () => {
+    expect(bulkStartPreparationInputContract.parse({ orderIds: [orderId] })).toEqual({
+      orderIds: [orderId],
+    });
+    for (const body of [
+      { orderIds: [] },
+      { orderIds: [orderId, orderId.toUpperCase()] },
+      { orderIds: ["invalid"] },
+      { orderIds: [orderId], targetStatus: "SHIPPED" },
+      {
+        orderIds: Array.from(
+          { length: 101 },
+          (_, index) => `47a3f408-858c-45d7-a0bd-${String(index).padStart(12, "0")}`,
+        ),
+      },
+    ]) {
+      expect(bulkStartPreparationInputContract.safeParse(body).success).toBe(false);
+    }
+
+    expect(
+      bulkStartPreparationResultContract.parse({
+        results: [
+          { orderId, outcome: "PREPARING" },
+          { orderId: actorId, outcome: "UNAVAILABLE" },
+          { orderId: "67a3f408-858c-45d7-a0bd-ab84a28718ef", outcome: "RETRYABLE" },
+        ],
+      }),
+    ).toEqual({
+      results: [
+        { orderId, outcome: "PREPARING" },
+        { orderId: actorId, outcome: "UNAVAILABLE" },
+        { orderId: "67a3f408-858c-45d7-a0bd-ab84a28718ef", outcome: "RETRYABLE" },
+      ],
+    });
+    expect(
+      bulkStartPreparationResultContract.safeParse({
+        results: [{ orderId, outcome: "UNAVAILABLE", buyerId: actorId }],
+      }).success,
+    ).toBe(false);
   });
 
   it("requires a shipping method and keeps tracking optional", () => {

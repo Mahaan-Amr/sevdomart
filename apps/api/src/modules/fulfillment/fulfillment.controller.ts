@@ -71,6 +71,20 @@ export class FulfillmentController {
     );
   }
 
+  @Post("seller/orders/fulfillment/start-preparation")
+  @HttpCode(HttpStatus.OK)
+  bulkStartPreparation(
+    @Req() request: FastifyRequest,
+    @Res({ passthrough: true }) response: FastifyReply,
+    @Body() body: unknown,
+    @Headers("idempotency-key") key: string | undefined,
+  ) {
+    response.header("cache-control", "no-store");
+    return this.respond(request, () =>
+      this.fulfillment.bulkStartPreparation(this.context(request), body, key),
+    );
+  }
+
   private context(request: FastifyRequest): FulfillmentRequest {
     request.id = eventCorrelationId(request.id);
     return {

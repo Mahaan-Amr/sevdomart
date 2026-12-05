@@ -2,14 +2,24 @@ import { createHash } from "node:crypto";
 
 import {
   advanceFulfillmentInputContract,
+  bulkStartPreparationInputContract,
   fulfillmentIdempotencyKeyContract,
   fulfillmentOrderSnapshotContract,
   fulfillmentOrderSnapshotInputContract,
+  type AdvanceFulfillmentInput,
+  type BulkStartPreparationResult,
 } from "@sevo/contracts/fulfillment/v1";
-import { identityIdContract, orderIdContract } from "@sevo/contracts/platform/v1";
+import {
+  identityIdContract,
+  orderIdContract,
+  type IdentityId,
+  type OrderId,
+  type StoreId,
+} from "@sevo/contracts/platform/v1";
 
 import {
   FulfillmentFault,
+  type AdvanceFulfillmentCommand,
   type FulfillmentOrderAccess,
   type FulfillmentRepository,
   type FulfillmentRequest,
@@ -18,6 +28,9 @@ import {
   type FulfillmentStoreResolver,
 } from "../public";
 import { nextFulfillmentStatus } from "./fulfillment-state";
+
+type SellerStore = { actorId: IdentityId; storeId: StoreId };
+type BulkPreparationOutcome = BulkStartPreparationResult["results"][number]["outcome"];
 
 export class FulfillmentService {
   constructor(
@@ -35,38 +48,105 @@ export class FulfillmentService {
     body: unknown,
     key: unknown,
   ) {
-    const { actorId, storeId, orderId } = await this.requireSellerOrder(
-      request,
-      orderIdInput,
-    );
+    const sellerOrder = await this.requireSellerOrder(request, orderIdInput);
     const parsedInput = advanceFulfillmentInputContract.safeParse(body);
     if (!parsedInput.success) throw new FulfillmentFault("VALIDATION_ERROR");
     const parsedKey = fulfillmentIdempotencyKeyContract.safeParse(key);
     if (!parsedKey.success) throw new FulfillmentFault("PRECONDITION_REQUIRED");
-    const requestHash = hash(parsedInput.data);
-    const replay = await this.repository.replayAdvance({
+    return this.advanceSellerOrder(
+      request,
+      sellerOrder,
+      parsedInput.data,
+      parsedKey.data,
+      "ADVANCE",
+    );
+  }
+
+  async bulkStartPreparation(
+    request: FulfillmentRequest,
+    body: unknown,
+    key: unknown,
+  ): Promise<BulkStartPreparationResult> {
+    const seller = await this.requireSellerStore(request);
+    const parsedInput = bulkStartPreparationInputContract.safeParse(body);
+    if (!parsedInput.success) throw new FulfillmentFault("VALIDATION_ERROR");
+    const parsedKey = fulfillmentIdempotencyKeyContract.safeParse(key);
+    if (!parsedKey.success) throw new FulfillmentFault("PRECONDITION_REQUIRED");
+
+    const idempotencyKey = `bulk-preparation:${hash(parsedKey.data)}`;
+    const results = await Promise.all(
+      parsedInput.data.orderIds.map(async (orderId) => ({
+        orderId,
+        outcome: await this.startOrderPreparation(
+          request,
+          { ...seller, orderId: orderIdContract.parse(orderId.toLowerCase()) },
+          idempotencyKey,
+        ),
+      })),
+    );
+    return { results };
+  }
+
+  private async startOrderPreparation(
+    request: FulfillmentRequest,
+    sellerOrder: SellerStore & { orderId: OrderId },
+    idempotencyKey: string,
+  ): Promise<BulkPreparationOutcome> {
+    const { actorId, storeId, orderId } = sellerOrder;
+    if (!(await this.orders.sellerCanAccessFulfillment(actorId, storeId, orderId))) {
+      return "UNAVAILABLE";
+    }
+
+    try {
+      await this.advanceSellerOrder(
+        request,
+        sellerOrder,
+        { targetStatus: "PREPARING" },
+        idempotencyKey,
+        "BULK_START_PREPARATION",
+      );
+      return "PREPARING";
+    } catch (error) {
+      if (!(error instanceof FulfillmentFault)) throw error;
+      if (error.code === "IDEMPOTENCY_IN_PROGRESS") return "RETRYABLE";
+      if (error.code === "FULFILLMENT_NOT_FOUND") return "UNAVAILABLE";
+      if (error.code === "INVALID_TRANSITION") {
+        const current = await this.repository.read(orderId);
+        return current?.status === "PREPARING" ? "PREPARING" : "UNAVAILABLE";
+      }
+      throw error;
+    }
+  }
+
+  private async advanceSellerOrder(
+    request: FulfillmentRequest,
+    { orderId, actorId, storeId }: SellerStore & { orderId: OrderId },
+    input: AdvanceFulfillmentInput,
+    idempotencyKey: string,
+    operation: AdvanceFulfillmentCommand["operation"],
+  ) {
+    const replayKey = {
+      operation,
       orderId,
       actorId,
-      idempotencyKey: parsedKey.data,
-      requestHash,
-    });
+      idempotencyKey,
+      requestHash: hash(input),
+    };
+    const replay = await this.repository.replayAdvance(replayKey);
     if (replay) return replay;
     const current = await this.repository.read(orderId);
     if (!current) throw new FulfillmentFault("FULFILLMENT_NOT_FOUND");
-    if (nextFulfillmentStatus(current.status) !== parsedInput.data.targetStatus) {
+    if (nextFulfillmentStatus(current.status) !== input.targetStatus) {
       throw new FulfillmentFault("INVALID_TRANSITION");
     }
     return this.repository.advance({
-      orderId,
-      actorId,
+      ...replayKey,
       storeId,
       correlationId: request.correlationId,
       causationId: request.correlationId,
       occurredAt: this.now(),
-      idempotencyKey: parsedKey.data,
-      requestHash,
       expectedStatus: current.status,
-      input: parsedInput.data,
+      input,
     });
   }
 
@@ -104,17 +184,22 @@ export class FulfillmentService {
   }
 
   private async requireSellerOrder(request: FulfillmentRequest, orderIdInput: unknown) {
+    const { actorId, storeId } = await this.requireSellerStore(request);
+    const orderId = this.parseOrderId(orderIdInput);
+    if (!(await this.orders.sellerCanAccessFulfillment(actorId, storeId, orderId))) {
+      throw new FulfillmentFault("FULFILLMENT_NOT_FOUND");
+    }
+    return { actorId, storeId, orderId };
+  }
+
+  private async requireSellerStore(request: FulfillmentRequest): Promise<SellerStore> {
     const actorId = await this.requireIdentity(request);
     if (!(await this.sellerAccess.isActiveSeller(actorId))) {
       throw new FulfillmentFault("FORBIDDEN");
     }
     const storeId = await this.stores.resolveStore(actorId);
     if (!storeId) throw new FulfillmentFault("FORBIDDEN");
-    const orderId = this.parseOrderId(orderIdInput);
-    if (!(await this.orders.sellerCanAccessFulfillment(actorId, storeId, orderId))) {
-      throw new FulfillmentFault("FULFILLMENT_NOT_FOUND");
-    }
-    return { actorId, storeId, orderId };
+    return { actorId, storeId };
   }
 
   private async requireIdentity(request: FulfillmentRequest) {

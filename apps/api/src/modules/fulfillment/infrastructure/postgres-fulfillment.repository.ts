@@ -26,8 +26,6 @@ type TimelineRow = {
   trackingCode: string | null;
 };
 
-const advanceOperation = "ADVANCE";
-
 export class PostgresFulfillmentRepository implements FulfillmentRepository {
   readonly #sql;
 
@@ -144,7 +142,7 @@ export class PostgresFulfillmentRepository implements FulfillmentRepository {
         update fulfillment_idempotency_records
         set state = 'COMPLETED', locked_until = now(), completed_at = now(),
           response_json = ${sql.json(asJson(result))}
-        where operation = ${advanceOperation} and order_id = ${command.orderId}
+        where operation = ${command.operation} and order_id = ${command.orderId}
           and actor_id = ${command.actorId} and key = ${command.idempotencyKey}
       `;
       return result;
@@ -225,12 +223,7 @@ async function readTimeline(sql: ReturnType<typeof postgres>, orderId: string) {
 
 async function readAdvanceReplay(
   sql: ReturnType<typeof postgres>,
-  command: {
-    orderId: string;
-    actorId: string;
-    idempotencyKey: string;
-    requestHash: string;
-  },
+  command: Parameters<FulfillmentRepository["replayAdvance"]>[0],
 ) {
   const rows = await sql<
     Array<{
@@ -243,7 +236,7 @@ async function readAdvanceReplay(
     select request_hash as "requestHash", state, locked_until as "lockedUntil",
       response_json as response
     from fulfillment_idempotency_records
-    where operation = ${advanceOperation} and order_id = ${command.orderId}
+    where operation = ${command.operation} and order_id = ${command.orderId}
       and actor_id = ${command.actorId}
       and key = ${command.idempotencyKey}
   `;
@@ -266,7 +259,7 @@ async function claimAdvance(
 ) {
   const lockKey = [
     "fulfillment",
-    advanceOperation,
+    command.operation,
     command.orderId,
     command.actorId,
     command.idempotencyKey,
@@ -282,7 +275,7 @@ async function claimAdvance(
     update fulfillment_idempotency_records
     set state = 'IN_PROGRESS', locked_until = now() + interval '30 seconds',
       response_json = null, correlation_id = ${command.correlationId}, completed_at = null
-    where operation = ${advanceOperation} and order_id = ${command.orderId}
+    where operation = ${command.operation} and order_id = ${command.orderId}
       and actor_id = ${command.actorId} and key = ${command.idempotencyKey}
     returning key
   `;
@@ -292,7 +285,7 @@ async function claimAdvance(
         (operation, order_id, actor_id, key, request_hash, state, locked_until,
          correlation_id)
       values
-        (${advanceOperation}, ${command.orderId}, ${command.actorId},
+        (${command.operation}, ${command.orderId}, ${command.actorId},
          ${command.idempotencyKey}, ${command.requestHash}, 'IN_PROGRESS',
          now() + interval '30 seconds', ${command.correlationId})
     `;

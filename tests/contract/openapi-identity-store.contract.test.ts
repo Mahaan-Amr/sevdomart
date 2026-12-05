@@ -266,7 +266,7 @@ describe("OpenAPI identity and store compatibility", () => {
       )
       .digest("hex");
     expect(completeSurfaceHash).toBe(
-      "05940e7e90095ec04f6f4ed9153498342d3ab0806963516fff10a64818ab304d",
+      "53c41c8e166dbb530d3d5b6bb20e6d29e5051d752e711e098fb3cffc6e68f548",
     );
   });
 
